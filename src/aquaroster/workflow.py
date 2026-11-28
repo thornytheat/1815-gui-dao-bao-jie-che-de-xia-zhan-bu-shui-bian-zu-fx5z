@@ -11,6 +11,7 @@ from .water_forecast.service import wash_fit, wash_paired, wash_local_sensitivit
 from .cistern_backtest.service import wash_calibrate, wash_evaluate, wash_benchmark, wash_audit_residuals, wash_reliability_points, wash_choose_operating_threshold
 from .depot_shift.service import wash_watch, wash_conditional_population, wash_isolate_mix, wash_paired_historical_reasons, wash_observable_shift_alerts
 from .fill_assignment.service import wash_build_plan, wash_judge, wash_affected, wash_reserve_sensitivity, wash_availability_impact
+from .fill_assignment.risk import wash_risk_profile, wash_risk_summary, wash_risk_curve
 from .tank_log.service import wash_fingerprint
 
 wash_DATA = Path(__file__).resolve().parents[2]/'sample_data'
@@ -40,19 +41,30 @@ class Session:
         baseline = wash_benchmark([row.target for row in wash_training if not row.censored],wash_CLASSIFICATION)
         self.validation = wash_evaluate(wash_paired(self.model,audit_rows),self.calibration,baseline,wash_CLASSIFICATION)
         self.shift = wash_watch(wash_training,tuple(self.live_signals.values()),self.geometry)
+        # 断水风险只用校准窗已入账、已成熟的实耗；校准窗里的迟到单
+        # 和晚于决策时点才到达的修订只登记，不进入当班估计。
+        wash_pending = tuple(sorted({
+            row.reference for row in self.source.rows
+            if row.received > self.clock.scored
+            and self.clock.fit_end <= row.happened < self.clock.calibration_end
+        }))
+        self.risk = wash_risk_profile(self.replay.calibration,self.model,self.calibration,
+                                      self.clock.scored,wash_pending)
         self.candidates = tuple(wash_judge(ticket,self.live_signals[ticket.reference],self.calibration,
                                       wash_support_check(self.live_signals[ticket.reference],self.geometry,
-                                                    {row.area for row in wash_training}),self.model)
+                                                    {row.area for row in wash_training}),self.model,self.risk)
                                 for ticket in self.replay.live)
         self.data_key = wash_fingerprint({'payload':self.source.digest,'window':raw_clock,
-                                     'estimator':self.model.describe(),'policy':'aquaroster-1'})
+                                     'estimator':self.model.describe(),'policy':'aquaroster-1',
+                                     'risk':wash_risk_summary(self.risk)})
 
     def evidence(self):
         return {'source': {'delivered':self.source.delivery_count,'accepted':len(self.source.rows),
                             'rejected':len(self.source.rejected),'digest':self.source.digest},
                 'replay':wash_embargo_audit(self.replay),'validation':self.validation.public(),
                 'model':self.model.describe(),'calibration':self.calibration.public(),
-                'geometry':self.geometry.inspect(),'shift':self.shift.public(),'as_of':self.clock.scored.isoformat()}
+                'geometry':self.geometry.inspect(),'shift':self.shift.public(),
+                'risk':wash_risk_summary(self.risk),'as_of':self.clock.scored.isoformat()}
 
     def diagnostics(self):
         incoming = tuple(self.live_signals.values())
@@ -71,18 +83,23 @@ class Session:
                 'conditional_drift':wash_conditional_population(self.shift,self.training,incoming),
                 'composition':wash_isolate_mix(self.training,incoming),
                 'capacity_sensitivity':wash_reserve_sensitivity(self.candidates,wash_BASE_CAPACITY,()),
-                'area_impact':wash_availability_impact(self.candidates,wash_BASE_CAPACITY)}
+                'area_impact':wash_availability_impact(self.candidates,wash_BASE_CAPACITY),
+                'shortage_risk':wash_risk_summary(self.risk)}
 
     def preview(self, capacity=wash_BASE_CAPACITY, unavailable=()):
         scenario = {'capacity':capacity,'unavailable':sorted(set(unavailable))}
         plan = wash_build_plan(self.candidates,capacity,scenario['unavailable'])
-        key = wash_fingerprint({'source':self.data_key,'scenario':scenario})
+        # 指纹同时绑定试算出的排入清单：重算若让原定出车的车改排队，
+        # 旧试算的指纹不再相等，签发会被拒绝。
+        wash_plan_key = [(wash_item.candidate.reference, wash_item.state, wash_item.units) for wash_item in plan.queue]
+        key = wash_fingerprint({'source':self.data_key,'scenario':scenario,'plan':wash_plan_key})
         return key, plan, scenario
 
     def document(self, capacity=wash_BASE_CAPACITY, unavailable=()):
         key,plan,scenario = self.preview(capacity,unavailable)
         return {'scenario':scenario,'fingerprint':key,'summary':plan.summary(),
-                'queue':[wash_item.public() for wash_item in plan.queue], 'evidence':self.evidence()}
+                'queue':[wash_item.public() for wash_item in plan.queue], 'evidence':self.evidence(),
+                'risk':wash_risk_summary(self.risk)}
 
     def explain(self, reference):
         source = self.by_reference[reference]
@@ -92,6 +109,7 @@ class Session:
                 'sensitivity':wash_local_sensitivity(self.model,self.live_signals[reference]),
                 'measurement_bounds':wash_measurement_uncertainty(self.model,wash_perturbation_paths(source,self.geometry)),
                 'importance':wash_attribution_breakdown(self.model,self.live_signals[reference]),
+                'risk_curve':wash_risk_curve(ticket.prediction,ticket.tank,self.risk['residuals'],ticket.risk_limit),
                 'cutoff_transition':wash_cutoff_comparison(self.source.rows,reference,self.clock.calibration_end,self.clock.scored)}
 
     def rejection_manifest(self):

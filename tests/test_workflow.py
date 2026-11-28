@@ -45,3 +45,28 @@ def test_diagnostics_and_records_cite_same_training_window(monkeypatch,tmp_path)
     assert len(wash_horizon['area_impact'])==3
     assert wash_horizon['capacity_sensitivity'][0]['capacity']==0
     assert wash_horizon['timeline']['queued']==wash_horizon['outlier_reasons']['items']
+
+
+def test_queue_backlog_after_recompute_cannot_reuse_old_preview(monkeypatch,tmp_path):
+    from dataclasses import replace
+    from aquaroster.workflow import Session
+    monkeypatch.setenv('DECISION_LOG',str(tmp_path/'decisions.db'))
+    wash_client=TestClient(app)
+    wash_scored=Session()
+    first_key,first_plan,_=wash_scored.preview()
+    wash_ref=next(item.candidate.reference for item in first_plan.queue if item.state=='scheduled')
+    # 余水变紧导致原定出车的车改排队：旧指纹必须失效。
+    wash_scored.candidates=tuple(replace(item,request=item.request+wash_BASE_CAPACITY)
+                                 if item.reference==wash_ref else item for item in wash_scored.candidates)
+    second_key,second_plan,_=wash_scored.preview()
+    wash_state={item.candidate.reference:item.state for item in second_plan.queue}
+    assert wash_state[wash_ref]=='waiting' and first_key!=second_key
+    monkeypatch.setattr('aquaroster.api.current',lambda:wash_scored)
+    # 用旧指纹签发新方案会被拒绝，且不会落库。
+    wash_payload=wash_scored.document()
+    wash_stale={**wash_payload,'fingerprint':first_key,'key':'stale-preview','operator':'验收复核员','expected_revision':0}
+    assert wash_client.post('/api/issue',json=wash_stale).status_code==409
+    assert wash_client.get('/api/issued').json()['history']==[]
+    # 用新试算的指纹可以正常签发。
+    wash_fresh={**wash_payload,'fingerprint':second_key,'key':'fresh-preview','operator':'验收复核员','expected_revision':0}
+    assert wash_client.post('/api/issue',json=wash_fresh).status_code==201

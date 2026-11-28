@@ -22,10 +22,11 @@ def wash_cell(value):
 def wash_export_plan(plan, reference):
     wash_buffer = io.StringIO(newline='')
     wash_writer = csv.writer(wash_buffer,lineterminator='\r\n')
-    wash_writer.writerow(['reference','area','prediction','lower','upper','revision','state','units','resolution'])
+    wash_writer.writerow(['reference','area','prediction','lower','upper','tank','risk','revision','state','units','resolution'])
     for wash_entry in plan.queue:
         wash_item = wash_entry.candidate
-        wash_writer.writerow([wash_cell(wash_item.reference),wash_cell(wash_item.area),wash_item.prediction,*wash_item.band,wash_item.source_revision,
+        wash_writer.writerow([wash_cell(wash_item.reference),wash_cell(wash_item.area),wash_item.prediction,*wash_item.band,
+                         wash_item.tank,wash_item.risk,wash_item.source_revision,
                          wash_entry.state,wash_entry.units,'|'.join(wash_entry.resolution)])
     wash_contents = wash_buffer.getvalue().encode('utf-8-sig')
     return wash_Export(wash_contents,'aquaroster-'+reference[:12]+'.csv',sha256(wash_contents).hexdigest(),len(plan.queue))

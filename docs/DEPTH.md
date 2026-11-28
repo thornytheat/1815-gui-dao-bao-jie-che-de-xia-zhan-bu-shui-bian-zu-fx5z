@@ -10,7 +10,7 @@
 | M4 | water_forecast · 训练主模型、逐单推断并留存可追溯参数 | 保洁车补水计划单 | `src/aquaroster/water_forecast/service.py` | `tests/test_water_forecast.py` |
 | M5 | cistern_backtest · 使用独立校准与留出窗，报告区间覆盖和历史基线 | 保洁车补水计划单 | `src/aquaroster/cistern_backtest/service.py` | `tests/test_cistern_backtest.py` |
 | M6 | depot_shift · 按历史分桶和工位构成报告分布变化 | 保洁车补水计划单 | `src/aquaroster/depot_shift/service.py` | `tests/test_depot_shift.py` |
-| M7 | fill_assignment · 按多条状态约束和可用容量形成处置单 | 保洁车补水计划单 | `src/aquaroster/fill_assignment/service.py` | `tests/test_fill_assignment.py` |
+| M7 | fill_assignment · 按多条状态约束和可用容量形成处置单，按校准窗实耗估算断水风险 | 保洁车补水计划单 | `src/aquaroster/fill_assignment/service.py` | `tests/test_fill_assignment.py`、`tests/test_shortage_risk.py` |
 | M8 | tank_log · 原子签发、并发拦截和 CSV 守恒导出 | 保洁车补水计划单 | `src/aquaroster/tank_log/service.py` | `tests/test_tank_log.py` |
 
 ## 陷阱登记
@@ -27,9 +27,14 @@
 | TRAP-44 | 分布外警戒转人工 | 显式边界验证与可定位回执 | `src/aquaroster/track_signals/service.py` | `tests/test_track_signals.py::test_ood_can_veto_a_high_point_forecast` |
 | TRAP-53 | 逐笔与批量推断一致 | 显式边界验证与可定位回执 | `src/aquaroster/water_forecast/service.py` | `tests/test_water_forecast.py::test_batch_and_singleton_agree` |
 | TRAP-54 | 上游变化更新预览指纹 | 显式边界验证与可定位回执 | `src/aquaroster/tank_log/service.py` | `tests/test_tank_log.py::test_changed_input_rejects_old_preview` |
+| TRAP-55 | 晚到实耗不得进入当班风险估计 | 校准窗内迟到、标签未成熟、隔离记录只登记不评分 | `src/aquaroster/fill_assignment/risk.py` | `tests/test_shortage_risk.py::test_late_calibration_outcome_is_held_out_of_risk` |
+| TRAP-56 | 少补硬塞会让车辆中途断水 | 补水量按风险上限取最小整数升，容量不足排队；按 0/1 背包在余水内最大化出车数 | `src/aquaroster/fill_assignment/rules.py`、`src/aquaroster/fill_assignment/solver.py` | `tests/test_shortage_risk.py::test_every_scheduled_car_meets_the_floor_and_waits_otherwise` |
+| TRAP-57 | 重算让原定出车的车改排队，旧试算不得签发 | 指纹绑定排入清单，改排队即指纹失配 | `src/aquaroster/workflow.py` | `tests/test_workflow.py::test_queue_backlog_after_recompute_cannot_reuse_old_preview` |
 
 ## 对账与不变量规则
 
 - 站点余水升数 = 已预留量 + 剩余量。
-- 预览绑定输入数据、建模结果和容量参数。签发凭当前版本比较并返回可回放快照。
+- 每辆排入车的补水量 = 达到断水风险上限（一成）的最小整数升数，至少 1 升；风险 = 校准窗残差超过 `车内余水 + 补水 − 预测` 的样本占比。
+- 晚到实耗（校准窗内迟到、标签未成熟、隔离，或决策时点后才收件/成熟）只登记，不进入风险样本。
+- 预览绑定输入数据、建模结果、容量参数和排入清单。签发凭当前版本比较并返回可回放快照。
 - 原始交付数量等于接收笔数和隔离笔数之和。

@@ -4,7 +4,8 @@ const $ = id => document.getElementById(id);
 const statusLabels = {scheduled:'已排入',manual:'人工复核',waiting:'等待容量',monitor:'持续观测',held:'分区暂停'};
 const reasonLabels = {AREA_UNAVAILABLE:'分区暂停',CAPACITY_SHORTFALL:'容量不足',BELOW_ACTION_THRESHOLD:'低于处置阈值',
   CAPACITY_RESERVED:'已预留容量',OUTSIDE_READING_ENVELOPE:'读数超出适用范围',AREA_WITHOUT_HISTORY:'分区缺少历史',
-  OUTSIDE_TRAINING_SUPPORT:'超出训练支持',CALIBRATION_REVIEW:'校准样本不足'};
+  OUTSIDE_TRAINING_SUPPORT:'超出训练支持',CALIBRATION_REVIEW:'校准样本不足',
+  RISK_ABOVE_LIMIT:'断水风险超过一成',RISK_SAMPLE_MISSING:'缺少校准实耗'};
 const numbers = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2});
 let catalog, active, selected = '', revision = 0, serial = 0, operatorKey = '', ready = false;
 
@@ -31,10 +32,10 @@ const forecast = value => catalog.unit === '概率' ? `${formatted(value*100)}%`
 const inputs = () => ({capacity:Number($('capacity').value),unavailable:$('unavailable').value ? [$('unavailable').value] : []});
 
 function metrics() {
-  const {summary,evidence} = active;
+  const {summary,evidence,risk} = active;
   const markers = [[catalog.capacity_label,summary.used + ' / ' + summary.capacity],
     ['排入 / 待复核',(summary.states.scheduled||0)+' / '+(summary.states.manual||0)],
-    ['留出 '+evidence.validation.metric,formatted(evidence.validation.model)],
+    ['断水风险上限',risk ? `≤ ${formatted(risk.limit*100)}%` : '—'],
     ['交付隔离',evidence.source.rejected+' 筆']];
   $('metrics').replaceChildren(...markers.map(([label,value])=>{
     const item=node('article',undefined,'metric');
@@ -52,11 +53,12 @@ function table(headers, values) {
   result.append(body);return result;
 }
 function renderModel() {
-  const {evidence}=active;
+  const {evidence,risk}=active;
   const {validation,calibration,shift}=evidence;
   $('model-contents').replaceChildren(
     node('p',`${evidence.model.estimator} · 训练 ${evidence.model.training_count} 笔 · 校准 ${calibration.samples} 笔 · 留出 ${validation.count} 笔`),
     node('p',`历史基线 ${formatted(validation.baseline)} · 区间覆盖 ${validation.covered} / ${validation.count} · 分布外 ${shift.outside}`),
+    risk ? node('p',`断水风险用校准窗 ${risk.samples} 笔实耗 · 允许超出 ${risk.allowed} 笔 · 残差分位 ${formatted(risk.threshold)} 升 · 晚到 ${risk.late.length} 笔不入当班`) : '',
     table(['分区','留出','误差'],validation.strata.map(item=>[item.area,item.n,formatted(item.loss)])),
     table(['漂移特征','PSI','待办'],shift.features.slice(0,4).map(item=>[item.feature,formatted(item.psi),item.live_count])));
 }
@@ -67,7 +69,8 @@ function renderRows() {
   $('rows').replaceChildren(...subset.map(item=>{
     const button=node('button',undefined,'row');
     button.type='button';button.dataset.reference=item.reference;button.setAttribute('aria-pressed',String(item.reference===selected));
-    const key=node('span',item.reference);key.append(node('small',item.area));
+    const key=node('span',item.reference);
+    key.append(node('small',`${item.area} · 余水 ${formatted(item.tank)} · 风险 ${formatted(item.risk*100)}%`));
     button.append(key,node('span',forecast(item.prediction),'number'),node('span',String(item.units),'number'),
       node('span',statusLabels[item.state],'state '+item.state));
     return button;
@@ -86,7 +89,9 @@ async function inspect(reference){
   record.replaceChildren(title,node('p',`${statusLabels[entry.state]} · ${reasons}`));
   const evidence=node('dl',undefined,'evidence-grid');
   for(const [term,measure] of [[catalog.outcome,forecast(entry.prediction)],['适用区间',entry.band.map(forecast).join('–')],
-    ['请求 / 预留',`${entry.request} / ${entry.units}`],['处置窗口',`${entry.deadline} 分钟`]]){
+    ['车内余水 / 预留',`${formatted(entry.tank)} / ${formatted(entry.units)} 升（申报 ${entry.declared}）`],
+    ['断水风险 / 上限',`${formatted(entry.risk*100)}% / ${formatted(entry.risk_limit*100)}%`],
+    ['处置窗口',`${entry.deadline} 分钟`]]){
     const group=node('div');group.append(node('dt',term),node('dd',measure));evidence.append(group);
   }
   record.append(evidence);
@@ -99,7 +104,9 @@ async function inspect(reference){
       field.field,formatted(field.raw),formatted(item.sensitivity[pos].difference)])));
     const revisions=node('details');revisions.append(node('summary',`单据修订链（${item.revisions.length}）`));
     revisions.append(table(['版本','状态','到达'],item.revisions.map(rev=>[rev.revision,rev.state,rev.received])));
-    record.append(fields,revisions);
+    const curve=node('details');curve.append(node('summary','不同补水量的断水风险'));
+    curve.append(table(['补水量（升）','断水风险'],item.risk_curve.map(point=>[point.units,`${formatted(point.risk*100)}%`])));
+    record.append(fields,curve,revisions);
   }catch(error){if(requestNumber===serial)record.append(node('p',error.message));}
 }
 function charts(){

@@ -1,4 +1,4 @@
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class wash_Candidate:
@@ -13,12 +13,20 @@ class wash_Candidate:
     signals: tuple[dict,...]
     deadline: int
     source_revision: int
+    tank: float = 0.
+    need: int | None = None
+    risk: float = 1.
+    risk_limit: float = .10
+    declared: int = 0
 
     def public(self):
+        # request 是排入时实际预留的升数（达到断水风险上限的最小整数升数），
+        # declared 是计划单原先按用水量申报的升数，供复核对照。
         return {'reference': self.reference, 'area': self.area, 'prediction': self.prediction,
                 'band': self.band, 'request': self.request, 'priority': self.priority, 'reasons': self.reasons,
                 'cutoff': self.cutoff, 'signals': self.signals, 'deadline': self.deadline,
-                'source_revision': self.source_revision}
+                'source_revision': self.source_revision, 'tank': self.tank, 'need': self.need,
+                'risk': self.risk, 'risk_limit': self.risk_limit, 'declared': self.declared}
 
 @dataclass(frozen=True, slots=True)
 class wash_Placement:
